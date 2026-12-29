@@ -106,7 +106,7 @@ plotDiamReduction <- function(dataList,
 
 
   ## number of groups
-  nVar <- length(unique(metadata.data[[group]]))
+  nVar <- length(unique(metadata.data[[grouping.variables]]))
 
   ## plot diamentionality reductions
   plot <- results[[diam.method]]
