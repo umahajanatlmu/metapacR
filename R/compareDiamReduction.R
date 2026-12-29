@@ -148,6 +148,7 @@ compareDiamReduction <- function(dataList,
   opls <- ropls::opls(dataNumeric,
                       scaleC = "none",
                       y = metadata.data[[group]],
+                      orthoI = if (nlevels(y) == 2) 1 else 0,  # OPLS-DA only for 2 classes
                       log10L = FALSE,
                       crossvalI = crossvalI
   )
