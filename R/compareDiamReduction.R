@@ -77,10 +77,20 @@ compareDiamReduction <- function(dataList,
   }
 
   rownames(metadata.data) <- row_names
+  
+  for (c in colnames(metadata.data)) {
+  if (c == group || is.character(metadata.data[[c]]) || is.factor(metadata.data[[c]])) {
+    metadata.data[[c]] <- as.factor(metadata.data[[c]])
+  } else {
+    metadata.data[[c]] <- as.numeric(metadata.data[[c]])
+  }
+}
 
 
   ## number of groups
   nVar <- length(unique(metadata.data[[group]]))
+  
+  
 
   # perform pca
   ## ----------------------------------------------------------------
@@ -145,16 +155,22 @@ compareDiamReduction <- function(dataList,
   # perform opls
   ## ----------------------------------------------------------------
   ## perform opls
+  two <- nlevels(metadata.data[[group]]) == 2
+  
   opls <- ropls::opls(dataNumeric,
                       scaleC = "none",
                       y = metadata.data[[group]],
-                      orthoI = if (nlevels(y) == 2) 1 else 0,  # OPLS-DA only for 2 classes
+                      predI = if (two) 1 else 2,
+                      orthoI = if (two) 1 else 0,  # OPLS-DA only for 2 classes
                       log10L = FALSE,
                       crossvalI = crossvalI
   )
   ## plot opls
-  plot.dat.opls <- data.frame(opls@scoreMN)
-  plot.dat.opls <- bind_cols(plot.dat.opls, metadata.data)
+  scores <- data.frame(
+    p1 = opls@scoreMN[, 1],
+    p2 = if (two) opls@orthoScoreMN[, 1] else opls@scoreMN[, 2]
+)
+  plot.dat.opls <- bind_cols(scores, metadata.data)
 
   N <- nrow(plot.dat.opls)
   pscores <- plot.dat.opls[["p1"]]
@@ -311,6 +327,7 @@ compareDiamReduction <- function(dataList,
 
   ## plot rtsne
   plot.dat.umap <- as.data.frame(umap$layout)
+  rownames(plot.dat.umap) <- rownames(dataNumeric)
   plot.dat.umap <- bind_cols(plot.dat.umap, metadata.data)
 
   p_umap <- ggplot(plot.dat.umap, aes(
