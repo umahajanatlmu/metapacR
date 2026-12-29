@@ -207,8 +207,8 @@ plotDiamReduction <- function(dataList,
     two <- nlevels(metadata.data[[grouping.variables]]) == 2
     ## plot opls
     scores <- data.frame(
-    p1 = opls@scoreMN[, 1],
-    p2 = if (two) opls@orthoScoreMN[, 1] else opls@scoreMN[, 2])
+    p1 = plot@scoreMN[, 1],
+    p2 = if (two) plot@orthoScoreMN[, 1] else plot@scoreMN[, 2])
   
     plot.dat <- bind_cols(scores, metadata.data)
 
