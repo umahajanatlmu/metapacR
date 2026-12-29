@@ -97,7 +97,7 @@ plotDiamReduction <- function(dataList,
   rownames(metadata.data) <- row_names
   
   for (c in colnames(metadata.data)) {
-  if (c == group || is.character(metadata.data[[c]]) || is.factor(metadata.data[[c]])) {
+  if (c == grouping.variables || is.character(metadata.data[[c]]) || is.factor(metadata.data[[c]])) {
     metadata.data[[c]] <- as.factor(metadata.data[[c]])
   } else {
     metadata.data[[c]] <- as.numeric(metadata.data[[c]])
