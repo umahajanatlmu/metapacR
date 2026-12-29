@@ -95,10 +95,18 @@ plotDiamReduction <- function(dataList,
   }
 
   rownames(metadata.data) <- row_names
+  
+  for (c in colnames(metadata.data)) {
+  if (c == group || is.character(metadata.data[[c]]) || is.factor(metadata.data[[c]])) {
+    metadata.data[[c]] <- as.factor(metadata.data[[c]])
+  } else {
+    metadata.data[[c]] <- as.numeric(metadata.data[[c]])
+  }
+}
 
 
   ## number of groups
-  ## nVar <- length(unique(metadata.data[[group]]))
+  nVar <- length(unique(metadata.data[[group]]))
 
   ## plot diamentionality reductions
   plot <- results[[diam.method]]
@@ -197,9 +205,11 @@ plotDiamReduction <- function(dataList,
 
   if (diam.method == "opls") {
     ## plot opls
-    plot.dat <- data.frame(plot@scoreMN)
-    plot.dat <- bind_cols(plot.dat, metadata.data)
-    plot.dat <- bind_cols(plot.dat, imputed.data)
+    scores <- data.frame(
+    p1 = opls@scoreMN[, 1],
+    p2 = if (two) opls@orthoScoreMN[, 1] else opls@scoreMN[, 2])
+  
+    plot.dat <- bind_cols(scores, metadata.data)
 
     N <- nrow(plot.dat)
     pscores <- plot.dat[["p1"]]
