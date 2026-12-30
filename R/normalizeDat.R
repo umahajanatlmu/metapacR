@@ -1,245 +1,139 @@
 #' @title normalizeDat
 #'
-#' @description normalize data using fixed effect as well as mixed effects models.
+#' @description Covariate adjustment and group comparison of metabolome data
+#'   using linear or linear mixed-effects models.
 #'
-#' @param dataList raw metabolome data list from imputeTransformScale function.It need to have imputed.matrix and metadata.
-#' @param confounders list of confounders, NULL for mixed effect model
-#' @param stratifier classifier variable of interest, Should not be in confounders. Should be one length 1.
-#' @param fix.effect equation of fixed effect, NULL for fixed effect model
-#' @param random.effect equation of random effects, NULL for fixed effect model
-#' @param reference reference for the disease of interest to compare. Should be one length 1.
+#' @param dataList list with "imputed.matrix" (log10-transformed, unscaled)
+#'   and "metadata"; row names must match.
+#' @param confounders character vector of confounders, or NULL.
+#' @param stratifier name of the grouping variable (length 1).
+#' @param reference reference level of the stratifier (length 1).
+#' @param fix.effect optional right-hand side of the fixed effects as a string,
+#'   e.g. "age + sex + group". Must include the stratifier. If NULL, it is
+#'   built from confounders and stratifier.
+#' @param random.effect optional random-effects formula, e.g. ~ 1 | subject.
+#'   If NULL, lm() is used; otherwise nlme::lme().
 #'
-#' @import tidyverse
-#' @import utils
-#' @importFrom emmeans emmeans ref_grid
+#' @return A list with \itemize{
+#'   \item adjusted.values: metadata and covariate-adjusted metabolite values
+#'   \item summaryFC: contrasts (group - reference), FC, log2 FC and p-values
+#' }
+#'
+#' @importFrom emmeans emmeans
 #' @importFrom nlme lme
-#' @import stats
-#' @import graphics
-#'
-#' @return Analyses results in list object.
-#'   The object contains the following:\itemize{
-#'     \item fitted.value fitted values for each variable
-#'     \item summaryFC anova results
-#'   }
-#'
+#' @importFrom dplyr bind_rows
+#' @importFrom stats lm predict p.adjust relevel reformulate ave na.exclude
+#' @importFrom graphics pairs
+#' @importFrom utils txtProgressBar setTxtProgressBar
 #' @export
-
 normalizeDat <- function(dataList,
                          confounders = NULL,
                          stratifier,
                          reference,
                          fix.effect = NULL,
                          random.effect = NULL) {
-  stopifnot(inherits(dataList, "list"))
-  validObject(dataList)
+  stopifnot(
+    is.list(dataList),
+    all(c("imputed.matrix", "metadata") %in% names(dataList)),
+    length(stratifier) == 1,
+    length(reference) == 1
+  )
 
-  if (is.null(stratifier)) {
-    stop("stratifier variable is missing")
-  } else if (length(stratifier) != 1) {
-    stop("multiple stratifier variables available....provide only one stratifier variable")
+  imputed <- as.data.frame(dataList[["imputed.matrix"]], check.names = FALSE)
+  meta <- as.data.frame(dataList[["metadata"]])
+  stopifnot(identical(rownames(imputed), rownames(meta)))
+
+  # Model terms
+  rhs <- if (is.null(fix.effect)) {
+    paste0("`", c(confounders, stratifier), "`")
+  } else {
+    fix.effect
   }
+  fixed.vars <- all.vars(reformulate(rhs))
+  stopifnot(stratifier %in% fixed.vars)
 
-  ## load imputed data matrix
-  ## ----------------------------------------------------------------
-  imputed.data <- dataList[["imputed.matrix"]]
+  random.vars <- if (is.null(random.effect)) NULL else all.vars(random.effect)
+  vars <- unique(c(fixed.vars, confounders, random.vars))
+  stopifnot(all(vars %in% colnames(meta)))
+  meta <- meta[, vars, drop = FALSE]
 
-  ## load metadata
-  ## ----------------------------------------------------------------
-  metadata.data <- dataList[["metadata"]]
-
-  ## subset metadata
-  ## ----------------------------------------------------------------
-  select.columns <- c(confounders, stratifier)
-  row_names <- rownames(metadata.data)
-  metadata.data <- metadata.data[, colnames(metadata.data) %in% select.columns, drop = FALSE]
-
-  ## define factors
-  ## ----------------------------------------------------------------
-  for (c in colnames(metadata.data)) {
-    if (mode(metadata.data[[c]]) %in% c("character", "factor")) {
-      metadata.data[[c]] <- as.factor(metadata.data[[c]])
-    } else if (mode(metadata.data[[c]]) == "difftime") {
-      metadata.data[[c]] <- as.numeric(metadata.data[[c]])
+  # Variable types
+  for (v in vars) {
+    x <- meta[[v]]
+    meta[[v]] <- if (is.numeric(x) || inherits(x, "difftime")) {
+      as.numeric(x)
     } else {
-      metadata.data[[c]] <- as.numeric(metadata.data[[c]])
+      factor(x)
     }
   }
+  meta[[stratifier]] <- relevel(droplevels(factor(meta[[stratifier]])),
+                                ref = reference)
 
-  rownames(metadata.data) <- row_names
+  mets <- setdiff(colnames(imputed), vars)
+  stopifnot(length(mets) > 0)
+  data <- cbind(meta, imputed[, mets, drop = FALSE])
+  adjusted <- data
+  results <- list()
 
-  ## merge Data
-  ## ----------------------------------------------------------------
-  data <- bind_cols(metadata.data, imputed.data)
+  pb <- txtProgressBar(min = 0, max = length(mets), style = 3, char = "=")
+  on.exit(close(pb))
 
+  for (i in seq_along(mets)) {
+    met <- mets[i]
+    setTxtProgressBar(pb, i)
 
-  ## set references
-  data[[stratifier]] <- relevel(data[[stratifier]], ref = reference)
+    if (!is.numeric(data[[met]]) || all(is.na(data[[met]]))) next
 
-
-  ## define met, empty data-frames
-  ## -----------------------------------------------------------------
-  met <- setdiff(colnames(data), c(confounders, stratifier))
-  normData <- data
-  summaryFC <- data.frame()
-
-  ## define column order
-  ## -----------------------------------------------------------------
-  column.order <- c(
-    "contrast",
-    "Metabolite",
-    "logFC",
-    "OR",
-    "estimate",
-    "SE",
-    "df",
-    "t.ratio",
-    "p.value",
-    "adj.P.Val"
-  )
-
-  niter <- ncol(combn(unique(data[[stratifier]]), 2))
-
-  pb <- txtProgressBar(
-    min = 0,
-    max = niter,
-    style = 3,
-    char = "="
-  )
-
-
-  for (i in met) {
-    response <- i
-
-    if (class(data[[response]]) %in% c("character", "factor")) {
-      next
-    } else if (sum(is.nan(data[[response]])) == nrow(data) |
-      sum(is.na(data[[response]])) == nrow(data)) {
-      next
+    # Fit model
+    form <- reformulate(rhs, response = as.name(met))
+    model <- if (is.null(random.effect)) {
+      lm(form, data = data, na.action = na.exclude)
+    } else {
+      nlme::lme(form, random = random.effect, data = data,
+                na.action = na.exclude)
     }
 
-    if (is.null(fix.effect) && is.null(random.effect)) {
-      ## dependent variables
-      ## -----------------------------------------------------------------
-      if (is.null(confounders)) {
-        indepVars <-
-          paste0(stratifier)
+    # Pairwise contrasts; reverse = TRUE gives group - reference
+    emm <- emmeans::emmeans(model, stratifier, data = data)
+    res <- as.data.frame(summary(pairs(emm, reverse = TRUE), adjust = "none"))
+
+    res$Metabolite <- met
+    res$FC <- 10^res$estimate            # fold change, always > 0
+    res$logFC <- res$estimate * log2(10) # log2 fold change, signed
+    results[[met]] <- res
+
+    # Remove covariate effects, keeping group differences and residuals
+    ref.data <- data
+    for (v in setdiff(fixed.vars, stratifier)) {
+      ref.data[[v]] <- if (is.numeric(data[[v]])) {
+        mean(data[[v]], na.rm = TRUE)
       } else {
-        indepVars <-
-          paste(
-            c(
-              confounders,
-              stratifier
-            ),
-            collapse = " + ",
-            sep = ""
-          )
+        factor(levels(data[[v]])[1], levels = levels(data[[v]]))
       }
-      ## formula
-      ## -----------------------------------------------------------------
-      formula <-
-        as.formula(paste(paste("`", response, "`", "~", sep = ""), indepVars))
-
-      ## perform modeling
-      ## -----------------------------------------------------------------
-      model <- lm(formula,
-        data = data,
-        na.action = na.exclude
-      )
-
-      ## perform modeling for annova
-      ## -----------------------------------------------------------------
-      anova.grid <- emmeans::ref_grid(model)
-      anova.emmeans <- emmeans::emmeans(model, stratifier)
-      anova.model <- pairs(anova.emmeans)
-      anova.results <- anova.model %>%
-        as.data.frame() %>%
-        mutate(
-          Metabolite = response,
-          logFC = 10^estimate,
-          OR = exp(estimate)
-        )
-
-      ## perform FDR correction
-      ## -----------------------------------------------------------------
-      anova.results.fdr <- update(anova.model, adjust = "BH") %>%
-        as.data.frame() %>%
-        select(contrast, p.value)
-
-      colnames(anova.results.fdr)[colnames(anova.results.fdr) == "p.value"] <- "adj.P.Val"
-
-      anova.results.fdr <- anova.results.fdr %>%
-        full_join(anova.results, by = "contrast") %>%
-        select(all_of(column.order))
-
-      ## fold changes results
-      ## -----------------------------------------------------------------
-      summaryFC <- bind_rows(summaryFC, anova.results.fdr)
-
-      ## fit the model
-      ## -----------------------------------------------------------------
-      normData[, response] <- fitted.values(model)
-    } else if (!is.null(fix.effect)) {
-      print("fix effect variable is missing")
-      break
-    } else if (!is.null(random.effect)) {
-      print("fix effect variable is missing")
-      break
-    } else {
-      ## formula
-      ## -----------------------------------------------------------------
-      formula <-
-        as.formula(paste(paste("`", response, "`", "~", sep = ""), fix.effect))
-
-      ## perform modeling
-      ## -----------------------------------------------------------------\
-      model <- nlme::lme(formula,
-        random = random.effect,
-        data = data,
-        na.action = na.exclude
-      )
-
-      ## perform modeling for annova
-      ## -----------------------------------------------------------------
-      anova.grid <- emmeans::ref_grid(model)
-      anova.emmeans <- emmeans::emmeans(model, stratifier)
-      anova.model <- pairs(anova.emmeans)
-      anova.results <- anova.model %>%
-        as.data.frame() %>%
-        mutate(
-          Metabolite = response,
-          logFC = 10^estimate,
-          OR = exp(estimate)
-        )
-
-      ## perform FDR correction
-      ## -----------------------------------------------------------------
-      anova.results.fdr <- update(anova.model, adjust = "BH") %>%
-        as.data.frame() %>%
-        select(contrast, p.value)
-
-      colnames(anova.results.fdr)[colnames(anova.results.fdr) == "p.value"] <- "adj.P.Val"
-
-      anova.results.fdr <- anova.results.fdr %>%
-        full_join(anova.results, by = "contrast") %>%
-        select(all_of(column.order))
-
-      ## fold changes results
-      ## -----------------------------------------------------------------
-      summaryFC <- bind_rows(summaryFC, anova.results.fdr)
-
-      ## fit the model
-      ## -----------------------------------------------------------------
-      normData[, response] <- fitted.values(model)
     }
 
-    Sys.sleep(0.01)
-    setTxtProgressBar(pb, which(met == i))
+    pred <- function(d) {
+      if (is.null(random.effect)) {
+        as.numeric(predict(model, newdata = d))
+      } else {
+        as.numeric(predict(model, newdata = d, level = 0,
+                           na.action = na.exclude))
+      }
+    }
+    adjusted[[met]] <- data[[met]] - pred(data) + pred(ref.data)
   }
 
-  close(pb)
+  summaryFC <- dplyr::bind_rows(results)
 
-  return(list(
-    fitted.values = normData,
-    summaryFC = summaryFC
-  ))
+  if (nrow(summaryFC) > 0) {
+    # BH correction across metabolites, within each contrast
+    summaryFC$adj.P.Val <- ave(summaryFC$p.value, summaryFC$contrast,
+                               FUN = function(p) p.adjust(p, "BH"))
+
+    column.order <- c("contrast", "Metabolite", "logFC", "FC", "estimate",
+                      "SE", "df", "t.ratio", "p.value", "adj.P.Val")
+    summaryFC <- summaryFC[, column.order]
+  }
+
+  list(adjusted.values = adjusted, summaryFC = summaryFC)
 }
