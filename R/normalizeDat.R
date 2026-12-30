@@ -127,7 +127,7 @@ normalizeDat <- function(dataList,
 
   if (nrow(summaryFC) > 0) {
     # BH correction across metabolites, within each contrast
-    summaryFC$adj.P.Val <- ave(summaryFC$p.value, summaryFC$contrast,
+    summaryFC$adj.P.Val <- ave(summaryFC$p.value, summaryFC$Metabolite,
                                FUN = function(p) p.adjust(p, "BH"))
 
     column.order <- c("contrast", "Metabolite", "logFC", "FC", "estimate",
