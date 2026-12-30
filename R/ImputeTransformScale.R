@@ -1,95 +1,74 @@
 #' @title ImputeTransformScale
 #'
-#' @description This function median Imputation, transformation and scaling by different methods.
+#' @description Median imputation, log10 transformation and scaling.
 #'
-#' @param Data data-frame with column names
-#' @param Impute whether to perform median imputation, default is TRUE
-#' @param Transform whether to perform log 10 transformation, default is TRUE
-#' @param Scaling whether to perform scaling, default is TRUE
-#' @param ScaleType Scaling method, either of "Centering", "Auto", "Range","Pareto", "Vast", "Level".
+#' @param Data data frame with samples in rows and variables in columns
+#' @param Impute whether to perform median imputation, default FALSE
+#' @param Transform whether to log10 transform, default FALSE. Values <= 0
+#'   are treated as missing.
+#' @param Scaling whether to scale, default FALSE
+#' @param ScaleType "Centering", "Auto", "Range", "Pareto", "Vast" or "Level"
 #'
-#' @import stats
-#' @import utils
+#' @return processed data frame; non-numeric columns are unchanged
 #'
-#' @return scaled data
-#'
+#' @importFrom stats median sd
 #' @export
-
 ImputeTransformScale <- function(Data,
                                  Impute = FALSE,
                                  Transform = FALSE,
                                  Scaling = FALSE,
-                                 ScaleType = c("Centering", "Auto", "Range", "Pareto", "Vast", "Level")) {
-  stopifnot(inherits(Data, "data.frame"))
-  validObject(Data)
-
+                                 ScaleType = c("Centering", "Auto", "Range",
+                                               "Pareto", "Vast", "Level")) {
+  stopifnot(is.data.frame(Data))
   ScaleType <- match.arg(ScaleType)
 
-  ## subset data
-  nCol <- ncol(Data)
-  ## empty data-frame
-  scaleData <- data.frame(matrix(NA, nrow = nrow(Data), ncol = nCol))
+  for (i in seq_along(Data)) {
+    x <- Data[[i]]
+    if (!is.numeric(x)) next
+    met <- names(Data)[i]
 
-  if (!is.null(rownames(Data))) {
-    rownames(scaleData) <- rownames(Data)
-  }
+    x[!is.finite(x)] <- NA
 
-  ## column names to empty dataframe
-  colnames(scaleData) <- colnames(Data)
-
-  for (i in 1:nCol) {
-    ## select metabolite
-    met <- colnames(Data)[[i]]
-    if (class(Data[[i]]) %in% c("numeric", "integer")) {
-      if (Impute == TRUE) {
-        ## median of data
-        impute <- median(Data[[i]], na.rm = TRUE)
-        ## median imputation
-        Data[is.na(Data[[i]]), i] <- impute
+    if (Transform) {
+      bad <- !is.na(x) & x <= 0
+      if (any(bad)) {
+        warning(met, ": ", sum(bad), " values <= 0 set to NA")
+        x[bad] <- NA
       }
-      if (Transform == TRUE) {
-        ## transformed data
-        Data[[i]] <- log10(Data[[i]])
-      }
-      if (Scaling == TRUE) {
-        ## mean of data
-        mean <- mean(Data[[i]], na.rm = TRUE)
-        ## centred data
-        centreData <- Data[[i]] - mean
-        ## sd data
-        sd <- sd(centreData, na.rm = TRUE)
-        ## min
-        min <- min(Data[[i]])
-        ## max
-        max <- max(Data[[i]])
-        ## centering
-        if (ScaleType == "Centering") {
-          scaleData[[met]] <- centreData
-        }
-        ## Auto-scaling
-        else if (ScaleType == "Auto") {
-          scaleData[[met]] <- centreData / sd
-        }
-        ## range scaling
-        else if (ScaleType == "Range") {
-          scaleData[[met]] <- (Data[[i]] - min) / (max - min)
-        }
-        ## pareto scaling
-        else if (ScaleType == "Pareto") {
-          scaleData[[met]] <- centreData / sqrt(sd)
-        }
-        ## vast scaling
-        else if (ScaleType == "Vast") {
-          scaleData[[met]] <- (centreData / mean) * (mean / sd)
-        }
-        ## level scaling
-        else if (ScaleType == "Level") {
-          scaleData[[met]] <- (centreData) / mean
-        }
-      }
-    } else {
-      scaleData[[met]] <- Data[[i]]
     }
+
+    if (all(is.na(x))) {
+      Data[[i]] <- x
+      next
+    }
+
+    if (Impute) x[is.na(x)] <- median(x, na.rm = TRUE)
+    if (Transform) x <- log10(x)
+
+    if (Scaling) {
+      avg <- mean(x, na.rm = TRUE)
+      s <- sd(x, na.rm = TRUE)
+      centred <- x - avg
+
+      denom <- switch(ScaleType,
+        Centering = 1,
+        Auto      = s,
+        Range     = diff(range(x, na.rm = TRUE)),
+        Pareto    = sqrt(s),
+        Vast      = s^2 / avg,
+        Level     = avg
+      )
+
+      if (!is.finite(denom) || abs(denom) < sqrt(.Machine$double.eps)) {
+        warning(met, ": cannot be scaled (", ScaleType, "); set to NA")
+        x[] <- NA_real_
+      } else {
+        x <- centred / denom
+      }
+    }
+
+    Data[[i]] <- x
   }
-  return(scaleData)
+
+  Data
 }
